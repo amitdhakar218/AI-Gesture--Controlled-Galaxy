@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🌌 Brahmand – Hand Gesture Control</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #000; overflow: hidden; font-family: 'Segoe UI', sans-serif; user-select: none; }
+
+    #galaxy-canvas { display: block; position: fixed; top:0; left:0; z-index:1; }
+
+    /* Camera feed - small corner preview */
+    #cam-wrap {
+      position: fixed; bottom: 80px; right: 14px; z-index: 10;
+      width: 160px; height: 120px;
+      border: 1.5px solid rgba(100,200,255,0.4);
+      border-radius: 12px; overflow: hidden;
+      box-shadow: 0 0 18px rgba(80,160,255,0.25);
+    }
+    #cam-wrap video  { width:100%; height:100%; object-fit:cover; transform:scaleX(-1); display:block; }
+    #cam-wrap canvas { position:absolute; top:0; left:0; width:100%; height:100%; transform:scaleX(-1); }
+
+    /* Gesture HUD */
+    #gesture-hud {
+      position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+      background: rgba(5,5,25,0.82); border: 1px solid rgba(100,160,255,0.35);
+      backdrop-filter: blur(10px); color: #a8d0ff;
+      font-size: 13px; padding: 9px 22px; border-radius: 30px;
+      text-align: center; pointer-events: none; z-index:20;
+      min-width: 320px;
+    }
+    #gesture-hud span { color: #fff; font-weight: 700; }
+    #gesture-hud #gname { color: #7ef7c8; font-size: 15px; }
+
+    /* Finger count indicator */
+    #finger-indicator {
+      position: fixed; top: 60px; left: 50%; transform: translateX(-50%);
+      display: flex; gap: 8px; z-index: 20; pointer-events: none;
+    }
+    .fing-dot {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: rgba(60,80,120,0.6);
+      border: 1.5px solid rgba(100,160,255,0.3);
+      transition: background 0.15s, box-shadow 0.15s;
+    }
+    .fing-dot.on {
+      background: #7ef7c8;
+      box-shadow: 0 0 8px #7ef7c8;
+    }
+
+    /* Gesture legend */
+    #legend {
+      position: fixed; bottom: 14px; left: 14px;
+      background: rgba(5,5,25,0.82); border: 1px solid rgba(100,160,255,0.25);
+      color: #8ab4d8; font-size: 12px; padding: 10px 14px;
+      border-radius: 12px; z-index: 20; line-height: 1.8;
+    }
+    #legend b { color: #cce8ff; }
+
+    /* Cam toggle & reset */
+    #btns { position:fixed; bottom:14px; right:14px; z-index:20; display:flex; flex-direction:column; gap:8px; }
+    #btns button {
+      padding: 8px 14px; border-radius: 20px;
+      border: 1px solid rgba(100,160,255,0.35);
+      background: rgba(10,10,40,0.85); color: #a8d0ff;
+      font-size: 12px; cursor: pointer;
+    }
+    #btns button:hover { background: rgba(60,100,200,0.55); }
+
+    /* Loading overlay */
+    #loading {
+      position:fixed; inset:0; background:#000010;
+      display:flex; flex-direction:column; align-items:center; justify-content:center;
+      color:#a8d0ff; font-size:16px; z-index:999; gap:16px;
+    }
+    #loading .spinner {
+      width:48px; height:48px; border-radius:50%;
+      border:3px solid rgba(100,160,255,0.2);
+      border-top-color:#7ef7c8;
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Cursor dot following hand */
+    #hand-cursor {
+      position: fixed; width: 24px; height: 24px; border-radius: 50%;
+      border: 2px solid #7ef7c8; pointer-events:none;
+      transform: translate(-50%,-50%);
+      z-index:50; transition: opacity 0.3s;
+      box-shadow: 0 0 10px #7ef7c8;
+      display:none;
+    }
+  </style>
+</head>
+<body>
+
+<canvas id="galaxy-canvas"></canvas>
+
+<div id="loading">
+  <div class="spinner"></div>
+  <div id="load-msg">MediaPipe load ho raha hai...</div>
+</div>
+
+<div id="gesture-hud">
+  🤚 Haath dikhaiye — <span id="gname">Detecting...</span>
+</div>
+
+<div id="finger-indicator">
+  <div class="fing-dot" id="f0" title="Thumb"></div>
+  <div class="fing-dot" id="f1" title="Index"></div>
+  <div class="fing-dot" id="f2" title="Middle"></div>
+  <div class="fing-dot" id="f3" title="Ring"></div>
+  <div class="fing-dot" id="f4" title="Pinky"></div>
+</div>
+
+<div id="cam-wrap">
+  <video id="vid" autoplay playsinline muted></video>
+  <canvas id="cam-canvas"></canvas>
+</div>
+
+<div id="hand-cursor"></div>
+
+<div id="legend">
+  <b>✋ Gesture Controls:</b><br>
+  ☝️ <b>1 Finger</b> → Rotate Galaxy<br>
+  ✌️ <b>2 Fingers</b> → Zoom In/Out<br>
+  🤟 <b>3 Fingers</b> → Tilt Up/Down<br>
+  🖐️ <b>5 Fingers</b> → Auto Rotate<br>
+  ✊ <b>Fist</b> → Pause / Stop
+</div>
+
+<div id="btns">
+  <button id="cam-toggle">📷 Cam OFF</button>
+  <button id="reset-btn">↺ Reset</button>
+</div>
+
+<!-- MediaPipe via CDN -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<script>
+// ════════════════════════════════════════════════
+//  GALAXY RENDERER
+// ════════════════════════════════════════════════
+const canvas = document.getElementById('galaxy-canvas');
+const ctx    = canvas.getContext('2d');
+let W, H, cx, cy;
+function resize() {
+  W = canvas.width  = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  cx = W/2; cy = H/2;
+}
+resize();
+window.addEventListener('resize', resize);
+
+let rotX = 0.35, rotY = 0.25, zoom = 1;
+const DEF = { rotX:0.35, rotY:0.25, zoom:1 };
+let autoRotate = false;
+
+// Stars
+const stars = Array.from({ length: 1800 }, () => {
+  const r = 400 + Math.random()*900;
+  const theta = Math.random()*Math.PI*2;
+  const phi   = Math.acos(2*Math.random()-1);
+  return {
+    x: r*Math.sin(phi)*Math.cos(theta),
+    y: r*Math.sin(phi)*Math.sin(theta),
+    z: r*Math.cos(phi),
+    size: 0.4+Math.random()*1.6,
+    twinkle: Math.random()*Math.PI*2,
+    color: ['#ffffff','#ffe8c0','#c8d8ff','#ffd0d0','#d0ffd0'][Math.floor(Math.random()*5)]
+  };
+});
+
+// Galaxy dust
+const dust = Array.from({ length: 600 }, () => {
+  const arm  = Math.floor(Math.random()*3)*(Math.PI*2/3);
+  const dist = 40 + Math.pow(Math.random(),0.7)*280;
+  const spiral = arm + dist*0.012;
+  const spread = (Math.random()-0.5)*28*(1-dist/350);
+  return {
+    x: Math.cos(spiral)*dist+(Math.random()-0.5)*spread,
+    y: (Math.random()-0.5)*22*(dist/280),
+    z: Math.sin(spiral)*dist+(Math.random()-0.5)*spread,
+    size: 0.8+Math.random()*2.2,
+    alpha: 0.18+Math.random()*0.45,
+    color: Math.random()<0.5
+      ? `hsl(${200+Math.random()*60},80%,70%)`
+      : `hsl(${280+Math.random()*60},70%,75%)`
+  };
+});
+
+// Planets
+const planets = [
+  { name:'☀️ Surya (Sun)',            x:0,    y:0,   z:0,    r:22, color:'#FFD700', glow:'#FF8C00', ring:false },
+  { name:'🪐 Shani (Saturn)',          x:160,  y:0,   z:30,   r:13, color:'#D4A96A', glow:'#C8954A', ring:true  },
+  { name:'🔵 Prithvi (Earth)',         x:-110, y:8,   z:-20,  r:9,  color:'#3B82F6', glow:'#1D4ED8', ring:false },
+  { name:'🔴 Mangal (Mars)',           x:70,   y:-6,  z:80,   r:7,  color:'#EF4444', glow:'#B91C1C', ring:false },
+  { name:'🟣 Brihaspati (Jupiter)',    x:-200, y:5,   z:60,   r:17, color:'#F97316', glow:'#C2410C', ring:false },
+  { name:'⚪ Shukra (Venus)',          x:45,   y:3,   z:-60,  r:8,  color:'#FDE68A', glow:'#F59E0B', ring:false },
+  { name:'💎 Uranus',                  x:-280, y:-10, z:-90,  r:11, color:'#67E8F9', glow:'#0891B2', ring:true  },
+  { name:'🌊 Neptune',                 x:300,  y:15,  z:-130, r:10, color:'#6366F1', glow:'#4338CA', ring:false },
+];
+let orbitAngles = planets.map(()=>Math.random()*Math.PI*2);
+const orbitSpeeds = planets.map((p,i)=>i===0?0:0.0003/(Math.sqrt(p.x*p.x+p.z*p.z+0.01)*0.003+0.1));
+
+function project(x,y,z) {
+  const cosY=Math.cos(rotY), sinY=Math.sin(rotY);
+  let rx=x*cosY-z*sinY, rz=x*sinY+z*cosY;
+  const cosX=Math.cos(rotX), sinX=Math.sin(rotX);
+  let ry=y*cosX-rz*sinX; rz=y*sinX+rz*cosX;
+  const fov=600*zoom, dz=fov+rz+600;
+  if(dz<=0) return null;
+  const scale=fov/dz;
+  return { sx:cx+rx*scale, sy:cy+ry*scale, scale, depth:rz };
+}
+
+function drawGlow(x,y,r,color) {
+  const g=ctx.createRadialGradient(x,y,0,x,y,r*3.5);
+  g.addColorStop(0,color+'cc'); g.addColorStop(0.4,color+'44'); g.addColorStop(1,color+'00');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(x,y,r*3.5,0,Math.PI*2); ctx.fill();
+}
+function drawRing(x,y,pr,scale) {
+  ctx.save(); ctx.translate(x,y); ctx.scale(1,0.28);
+  ctx.strokeStyle='rgba(210,190,140,0.5)'; ctx.lineWidth=pr*scale*0.7;
+  ctx.beginPath(); ctx.arc(0,0,pr*scale*2.1,0,Math.PI*2); ctx.stroke();
+  ctx.strokeStyle='rgba(210,190,140,0.25)'; ctx.lineWidth=pr*scale*0.4;
+  ctx.beginPath(); ctx.arc(0,0,pr*scale*2.6,0,Math.PI*2); ctx.stroke();
+  ctx.restore();
+}
+
+let t=0;
+function draw() {
+  t+=0.016;
+  if(autoRotate) { rotY+=0.005; }
+
+  ctx.fillStyle='#000008'; ctx.fillRect(0,0,W,H);
+  const nb=ctx.createRadialGradient(cx,cy,0,cx,cy,Math.min(W,H)*0.45);
+  nb.addColorStop(0,'rgba(30,10,60,0.35)'); nb.addColorStop(0.5,'rgba(10,5,30,0.2)'); nb.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=nb; ctx.fillRect(0,0,W,H);
+
+  stars.forEach(s => {
+    const p=project(s.x,s.y,s.z); if(!p||p.sx<0||p.sx>W||p.sy<0||p.sy>H) return;
+    const tw=0.7+0.3*Math.sin(t*2.5+s.twinkle);
+    ctx.globalAlpha=tw*Math.min(1,p.scale*12); ctx.fillStyle=s.color;
+    ctx.beginPath(); ctx.arc(p.sx,p.sy,s.size*p.scale*8,0,Math.PI*2); ctx.fill();
+  });
+  ctx.globalAlpha=1;
+
+  [...dust].map(d=>({d,p:project(d.x,d.y,d.z)})).filter(o=>o.p)
+    .sort((a,b)=>a.p.depth-b.p.depth)
+    .forEach(({d,p})=>{
+      ctx.globalAlpha=d.alpha*Math.min(1,p.scale*6);
+      ctx.fillStyle=d.color; ctx.beginPath(); ctx.arc(p.sx,p.sy,d.size*p.scale*6,0,Math.PI*2); ctx.fill();
+    });
+  ctx.globalAlpha=1;
+
+  orbitAngles=orbitAngles.map((a,i)=>a+orbitSpeeds[i]);
+  const pData=planets.map((pl,i)=>{
+    let ox=pl.x, oz=pl.z;
+    if(i!==0){
+      const dist=Math.sqrt(pl.x*pl.x+pl.z*pl.z), base=Math.atan2(pl.z,pl.x);
+      ox=Math.cos(base+orbitAngles[i])*dist; oz=Math.sin(base+orbitAngles[i])*dist;
+    }
+    return {pl, p:project(ox,pl.y,oz)};
+  });
+  pData.sort((a,b)=>(b.p?b.p.depth:-9999)-(a.p?a.p.depth:-9999));
+  pData.forEach(({pl,p})=>{
+    if(!p) return;
+    const pr=pl.r*p.scale*14;
+    drawGlow(p.sx,p.sy,pr,pl.glow);
+    if(pl.ring) drawRing(p.sx,p.sy,pl.r,p.scale*14);
+    const grad=ctx.createRadialGradient(p.sx-pr*0.25,p.sy-pr*0.25,pr*0.05,p.sx,p.sy,pr);
+    grad.addColorStop(0,'#ffffff'); grad.addColorStop(0.2,pl.color); grad.addColorStop(1,pl.glow);
+    ctx.fillStyle=grad; ctx.beginPath(); ctx.arc(p.sx,p.sy,pr,0,Math.PI*2); ctx.fill();
+  });
+  ctx.globalAlpha=1;
+  requestAnimationFrame(draw);
+}
+draw();
+
+// Mouse fallback
+let mouseDrag=false, mLX, mLY;
+canvas.addEventListener('mousedown',e=>{mouseDrag=true;mLX=e.clientX;mLY=e.clientY;});
+window.addEventListener('mouseup',()=>mouseDrag=false);
+window.addEventListener('mousemove',e=>{
+  if(!mouseDrag) return;
+  rotY+=(e.clientX-mLX)*0.006; rotX+=(e.clientY-mLY)*0.006;
+  rotX=Math.max(-1.4,Math.min(1.4,rotX)); mLX=e.clientX; mLY=e.clientY;
+});
+canvas.addEventListener('wheel',e=>{
+  zoom*=e.deltaY<0?1.1:0.9; zoom=Math.max(0.2,Math.min(4,zoom)); e.preventDefault();
+},{passive:false});
+
+document.getElementById('reset-btn').addEventListener('click',()=>{
+  rotX=DEF.rotX; rotY=DEF.rotY; zoom=DEF.zoom; autoRotate=false;
+});
+
+// ════════════════════════════════════════════════
+//  HAND GESTURE ENGINE
+// ════════════════════════════════════════════════
+const vid        = document.getElementById('vid');
+const camCanvas  = document.getElementById('cam-canvas');
+const camCtx     = camCanvas.getContext('2d');
+const handCursor = document.getElementById('hand-cursor');
+const gname      = document.getElementById('gname');
+const loadEl     = document.getElementById('loading');
+const loadMsg    = document.getElementById('load-msg');
+const camToggle  = document.getElementById('cam-toggle');
+
+let camActive   = false;
+let mpCamera    = null;
+let handVisible = false;
+
+// Smoothed wrist position
+let smoothX = 0.5, smoothY = 0.5;
+let prevX   = 0.5, prevY   = 0.5;
+let gestureActive = false;
+
+// Finger count dots
+const fDots = [0,1,2,3,4].map(i=>document.getElementById('f'+i));
+
+function updateFingerDots(count) {
+  fDots.forEach((d,i)=>{ d.classList.toggle('on', i < count); });
+}
+
+// Count extended fingers (simple tip-vs-pip method)
+function countFingers(lm) {
+  // Thumb: tip x vs mcp x (mirrored camera)
+  const thumb = lm[4].x < lm[3].x ? 1 : 0;
+  // 4 fingers: tip y < pip y means extended
+  const fingers = [8,12,16,20].filter(i => lm[i].y < lm[i-2].y).length;
+  return thumb + fingers;
+}
+
+function isFist(lm) {
+  // All 4 finger tips below their MCP (curled)
+  return [8,12,16,20].every(i => lm[i].y > lm[i-2].y);
+}
+
+// Gesture logic vars
+let lastWristX = null, lastWristY = null;
+
+function processHand(landmarks) {
+  handVisible = true;
+  const wrist = landmarks[0];
+  const indexTip = landmarks[8];
+
+  // Smooth wrist
+  smoothX += (wrist.x - smoothX) * 0.35;
+  smoothY += (wrist.y - smoothY) * 0.35;
+
+  // Move cursor dot (camera is mirrored)
+  const screenX = (1 - smoothX) * W;
+  const screenY = smoothY * H;
+  handCursor.style.left = screenX + 'px';
+  handCursor.style.top  = screenY + 'px';
+  handCursor.style.display = 'block';
+
+  const fingers = countFingers(landmarks);
+  const fist    = isFist(landmarks);
+  updateFingerDots(fist ? 0 : fingers);
+
+  const dx = smoothX - prevX;
+  const dy = smoothY - prevY;
+
+  if (fist) {
+    // ✊ FIST → stop everything
+    autoRotate = false;
+    gestureActive = false;
+    gname.textContent = '✊ Fist – Ruka!';
+    gname.style.color = '#ff7e7e';
+  } else if (fingers === 5) {
+    // 🖐️ ALL 5 → auto rotate
+    autoRotate = true;
+    gname.textContent = '🖐️ 5 Fingers – Auto Rotate';
+    gname.style.color = '#ffd97e';
+  } else if (fingers === 1) {
+    // ☝️ 1 finger → rotate galaxy left/right/up/down
+    autoRotate = false;
+    rotY -= dx * 6;
+    rotX -= dy * 4;
+    rotX = Math.max(-1.4, Math.min(1.4, rotX));
+    gname.textContent = '☝️ 1 Finger – Rotate';
+    gname.style.color = '#7ef7c8';
+  } else if (fingers === 2) {
+    // ✌️ 2 fingers → zoom (vertical movement)
+    autoRotate = false;
+    zoom -= dy * 4;
+    zoom = Math.max(0.2, Math.min(4, zoom));
+    gname.textContent = '✌️ 2 Fingers – Zoom';
+    gname.style.color = '#7eb8f7';
+  } else if (fingers === 3) {
+    // 🤟 3 fingers → tilt (rotX only)
+    autoRotate = false;
+    rotX -= dy * 5;
+    rotX = Math.max(-1.4, Math.min(1.4, rotX));
+    gname.textContent = '🤟 3 Fingers – Tilt';
+    gname.style.color = '#d07ef7';
+  } else {
+    gname.textContent = `${fingers} Fingers`;
+    gname.style.color = '#a8d0ff';
+  }
+
+  prevX = smoothX;
+  prevY = smoothY;
+}
+
+function onNoHand() {
+  handVisible = false;
+  handCursor.style.display = 'none';
+  gname.textContent = '🤚 Haath dikhaiye...';
+  gname.style.color = '#a8d0ff';
+  updateFingerDots(0);
+}
+
+// ─── MediaPipe Hands init ────────────────────────
+async function startCamera() {
+  try {
+    const hands = new Hands({
+      locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+    });
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 0,   // 0 = fast, good for mobile
+      minDetectionConfidence: 0.65,
+      minTrackingConfidence: 0.55
+    });
+    hands.onResults(results => {
+      // Draw skeleton on cam preview
+      camCanvas.width  = camCanvas.offsetWidth;
+      camCanvas.height = camCanvas.offsetHeight;
+      camCtx.clearRect(0,0,camCanvas.width,camCanvas.height);
+
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        const lm = results.multiHandLandmarks[0];
+        // Draw connectors on mini preview
+        drawConnectors(camCtx, lm, HAND_CONNECTIONS, {color:'#7ef7c8', lineWidth:1.5});
+        drawLandmarks(camCtx, lm, {color:'#fff', lineWidth:1, radius:2});
+        processHand(lm);
+      } else {
+        onNoHand();
+      }
+    });
+
+    mpCamera = new Camera(vid, {
+      onFrame: async () => { await hands.send({image: vid}); },
+      width: 320, height: 240
+    });
+    await mpCamera.start();
+    camActive = true;
+    camToggle.textContent = '📷 Cam ON';
+    loadEl.style.display = 'none';
+
+  } catch(err) {
+    loadMsg.textContent = '❌ Camera permission denied ya error: ' + err.message;
+    setTimeout(()=>{ loadEl.style.display='none'; }, 3000);
+  }
+}
+
+async function stopCamera() {
+  if (mpCamera) { await mpCamera.stop(); mpCamera = null; }
+  camActive = false;
+  camToggle.textContent = '📷 Cam OFF';
+  onNoHand();
+}
+
+// Auto start on load
+window.addEventListener('load', () => {
+  loadMsg.textContent = 'Camera aur MediaPipe load ho raha hai...';
+  startCamera();
+});
+
+camToggle.addEventListener('click', () => {
+  if (camActive) stopCamera();
+  else { loadEl.style.display='flex'; startCamera(); }
+});
+</script>
+</body>
+</html>
